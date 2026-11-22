@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { RedisService } from '../redis/redis.service';
 import { requireStaffRole } from '../middleware/rbac.middleware';
 import { sendInternalError } from '../services/http_errors';
+import { invalidateExamCaches } from '../services/exam_cache.service';
 
 export const blueprintManagementRoutes: FastifyPluginAsync<{ db: Pool; redis: RedisService }> = async (
   app: FastifyInstance,
@@ -208,6 +209,7 @@ export const blueprintManagementRoutes: FastifyPluginAsync<{ db: Pool; redis: Re
           (actor_email, actor_role, action, entity_type, entity_id, metadata)
           VALUES ($1,$2,'exam.generated','exam',$3,$4::jsonb)`, [actor.email, actor.role, examId, JSON.stringify({ title, universityCode, requestedQuestionCount, durationMinutes, totalMarks, negativeMark })]);
         await client.query('COMMIT');
+        await invalidateExamCaches(redis, req.log, [examId]);
 
         return {
           success: true,
@@ -309,63 +311,21 @@ export const blueprintManagementRoutes: FastifyPluginAsync<{ db: Pool; redis: Re
           `, [examId, qRes.rows[i].id, i + 1]);
         }
 
-        const sanitizedQuestions = qRes.rows.map((row, idx) => {
-          const rawOpts = Array.isArray(row.options) ? row.options : [];
-          const options = rawOpts.map((opt: any, i: number) => ({
-            id: opt.key_original || opt.id || String.fromCharCode(65 + i),
-            text: opt.text || '',
-          }));
-
-          return {
-            id: row.id,
-            order: idx + 1,
-            subject: row.subjectName || 'General',
-            questionText: row.questionText,
-            hasMath: row.hasMath,
-            options,
-            difficultyRating: parseFloat(row.difficultyRating || '1.0'),
-          };
-        });
-
-        const compiledPayload = {
-          success: true,
-          date: new Date().toISOString().split('T')[0],
-          examId,
-          title,
-          track: 'private_uni',
-          universityCode: uni ? uni.code : universityCode.toUpperCase(),
-          universityName: uni ? uni.full_name : 'Private University',
-          universityLogo: uni ? uni.logo_url : '',
-          durationMinutes,
-          totalMarks,
-          negativeMark,
-          totalQuestions: sanitizedQuestions.length,
-          questions: sanitizedQuestions,
-        };
-
-        if (sanitizedQuestions.length !== questionCount) throw new Error('The daily exam question count did not match the request.');
+        if (qRes.rows.length !== questionCount) throw new Error('The daily exam question count did not match the request.');
         const actor = (req as any).staffUser;
         await client.query(`INSERT INTO public.staff_audit_logs
           (actor_email, actor_role, action, entity_type, entity_id, metadata)
           VALUES ($1,$2,'exam.daily_test_set','exam',$3,$4::jsonb)`, [actor.email, actor.role, examId, JSON.stringify({ title, universityCode, questionCount, durationMinutes, totalMarks, negativeMark })]);
         await client.query('COMMIT');
-
-        const cacheKeyUni = `daily_test:today:${universityCode.toLowerCase()}`;
-        const cacheKeyAll = `daily_test:today:all`;
-        try {
-          await redis.setSessionKey(cacheKeyUni, JSON.stringify(compiledPayload), 86400);
-          await redis.setSessionKey(cacheKeyAll, JSON.stringify(compiledPayload), 86400);
-        } catch (err) {
-          req.log.warn({ err, examId }, 'Daily exam was saved but the fast snapshot cache could not be warmed');
-        }
+        await invalidateExamCaches(redis, req.log, [examId]);
 
         return {
           success: true,
-          message: `Today's Daily Test set and warmed in cache snapshot! Zero DB queries on student requests.`,
+          message: `Today's Daily Test set and exam caches invalidated for immediate refresh.`,
           examId,
           title,
           cachedFor: universityCode.toUpperCase(),
-          questionCount: sanitizedQuestions.length,
+          questionCount: qRes.rows.length,
         };
       } catch (err: any) {
         await client.query('ROLLBACK').catch(() => undefined);

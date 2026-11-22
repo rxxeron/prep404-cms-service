@@ -14,6 +14,8 @@ import { managementRoutes } from './routes/management.routes';
 import { questionManagementRoutes } from './routes/question_management.routes';
 import { academicManagementRoutes } from './routes/academic_management.routes';
 import { blueprintManagementRoutes } from './routes/blueprint_management.routes';
+import { examScheduleRoutes } from './routes/exam_schedule.routes';
+import { startExamSchedulerJob } from './services/exam_scheduler.service';
 
 for (const p of [path.resolve(process.cwd(), '.env'), path.resolve(__dirname, '../.env')]) {
   if (fs.existsSync(p)) {
@@ -116,6 +118,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(questionManagementRoutes, routeOptions);
   await app.register(academicManagementRoutes, routeOptions);
   await app.register(blueprintManagementRoutes, routeOptions);
+  await app.register(examScheduleRoutes, routeOptions);
 
   return app;
 }
@@ -126,6 +129,7 @@ if (require.main === module || !process.env.TEST_MODE) {
       await redisService.connect();
       const app = await buildApp();
       await app.listen({ port: PORT, host: HOST });
+      startExamSchedulerJob(db, redisService);
       console.log(`[${SERVICE_NAME}] Running on http://${HOST}:${PORT}`);
     } catch (err) {
       console.error(`[${SERVICE_NAME}] Failed to start:`, err);

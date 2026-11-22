@@ -5,12 +5,13 @@ import crypto from 'crypto';
 import { RedisService } from '../redis/redis.service';
 import { requireStaffRole } from '../middleware/rbac.middleware';
 import { sendInternalError } from '../services/http_errors';
+import { invalidateExamCaches } from '../services/exam_cache.service';
 
 export const questionManagementRoutes: FastifyPluginAsync<{ db: Pool; redis: RedisService }> = async (
   app: FastifyInstance,
   opts: { db: Pool; redis: RedisService }
 ) => {
-  const { db } = opts;
+  const { db, redis } = opts;
 
   const audit = async (client: any, actor: any, action: string, entityType: string, entityId: string, metadata: Record<string, unknown> = {}) => {
     await client.query(
@@ -420,6 +421,7 @@ _Powered by Prep404_`,
         await client.query(`UPDATE public.exams SET is_active=false WHERE id=$1::uuid`, [exam.id]);
         await audit(client, actor, 'exam.cancelled', 'exam', exam.id, { title: exam.title });
         await client.query('COMMIT');
+        await invalidateExamCaches(redis, req.log, [exam.id]);
         return { success: true, examId: exam.id, status: 'cancelled' };
       } catch (err: any) {
         await client.query('ROLLBACK').catch(() => undefined);
@@ -455,6 +457,7 @@ _Powered by Prep404_`,
         await client.query(`UPDATE public.exams SET starts_at=$2, ends_at=$3 WHERE id=$1::uuid`, [exam.id, startsAt.toISOString(), endsAt.toISOString()]);
         await audit(client, (req as any).staffUser, 'exam.rescheduled', 'exam', exam.id, { startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() });
         await client.query('COMMIT');
+        await invalidateExamCaches(redis, req.log, [exam.id]);
         return { success: true, examId: exam.id, startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() };
       } catch (err: any) {
         await client.query('ROLLBACK').catch(() => undefined);
@@ -718,6 +721,7 @@ _Powered by Prep404_`,
         await client.query('UPDATE public.exams SET is_draft=false, is_active=true, starts_at=$2, ends_at=$3 WHERE id=$1::uuid', [exam.id, startsAt.toISOString(), endsAt.toISOString()]);
         await audit(client, (req as any).staffUser, 'exam.published', 'exam', exam.id, { startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(), questionCount: quality.rows[0].total });
         await client.query('COMMIT');
+        await invalidateExamCaches(redis, req.log, [exam.id]);
         return { success: true, examId: exam.id, status: 'scheduled', startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() };
       } catch (err: any) {
         await client.query('ROLLBACK').catch(() => undefined);
@@ -787,6 +791,7 @@ _Powered by Prep404_`,
         await audit(client, (req as any).staffUser, 'exam.deployed', 'exam', examId, { questionCount: selectedIds.length, track });
 
         await client.query('COMMIT');
+        await invalidateExamCaches(redis, req.log, [examId]);
 
         const shareableUrl = `https://prep404.com/m/${examId}`;
         const snippets = buildShareSnippet(title, examId, durationMinutes, totalMarks, negativeMark);
@@ -919,6 +924,7 @@ _Powered by Prep404_`,
         });
 
         await client.query('COMMIT');
+        await invalidateExamCaches(redis, req.log, [req.params.slug]);
         return { success: true, exam: updateRes.rows[0] };
       } catch (err: any) {
         await client.query('ROLLBACK').catch(() => undefined);
