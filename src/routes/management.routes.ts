@@ -1353,6 +1353,60 @@ export const managementRoutes: FastifyPluginAsync<{ db: Pool; redis: RedisServic
       } finally { client.release(); }
     });
 
+  // ===========================================================================
+  // DYNAMIC APP REMOTE CONFIG & ROADMAP TEMPLATES (Admin CMS Control)
+  // ===========================================================================
+  app.get('/api/v1/management/app-config',
+    { preHandler: [requireStaffRole(['scheduler', 'super_admin'])] },
+    async (_req, reply) => {
+      try {
+        const res = await db.query(
+          `SELECT config_key AS "configKey", config_value AS "configValue", description,
+                  updated_by_email AS "updatedByEmail", updated_at AS "updatedAt"
+           FROM public.app_remote_config
+           ORDER BY config_key ASC;`
+        );
+        return { success: true, configs: res.rows };
+      } catch (err) {
+        _req.log.error({ err }, 'Failed to read app remote config');
+        return reply.status(500).send({ error: 'Unable to load app configuration.' });
+      }
+    }
+  );
+
+  app.put('/api/v1/management/app-config/:key',
+    { preHandler: [requireStaffRole(['super_admin'])] },
+    async (req, reply) => {
+      const configKey = String((req.params as any).key || '').trim();
+      const body = z.object({
+        configValue: z.record(z.any()).or(z.array(z.any())),
+        description: z.string().max(400).optional(),
+      }).safeParse(req.body);
+      if (!configKey || !body.success) {
+        return reply.status(400).send({ error: 'Valid configKey and JSON configValue are required.' });
+      }
+      const actor = (req as any).staffUser;
+      try {
+        const res = await db.query(
+          `INSERT INTO public.app_remote_config (config_key, config_value, description, updated_by_email, updated_at)
+           VALUES ($1, $2::jsonb, $3, $4, now())
+           ON CONFLICT (config_key) DO UPDATE SET
+             config_value = EXCLUDED.config_value,
+             description = COALESCE(EXCLUDED.description, public.app_remote_config.description),
+             updated_by_email = EXCLUDED.updated_by_email,
+             updated_at = now()
+           RETURNING config_key AS "configKey", config_value AS "configValue", updated_at AS "updatedAt";`,
+          [configKey, JSON.stringify(body.data.configValue), body.data.description || null, actor?.email || null]
+        );
+        await redis.del('app:bootstrap:v1');
+        return { success: true, config: res.rows[0] };
+      } catch (err) {
+        req.log.error({ err }, 'Failed to update app remote config');
+        return reply.status(500).send({ error: 'Unable to save app configuration.' });
+      }
+    }
+  );
+
   // The following modular domains have been extracted:
   // - Blueprints & section generation: blueprint_management.routes.ts
   // - Questions & exam deployment: question_management.routes.ts
